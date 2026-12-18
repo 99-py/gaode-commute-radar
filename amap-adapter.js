@@ -403,11 +403,13 @@
 
     let best = null;
     transits.forEach(function (transit) {
-      const cost = transit.cost || {};
-      const durationSeconds = Math.max(0, Number(cost.duration) || 0);
+      // 2026-12-18 真实接口联调确认的字段结构：
+      // duration / walking_distance 在 transit 顶层（秒 / 米），cost 是票价数字；
+      // 乘车段在 seg.bus.buslines，seg.railway 恒存在但无 name/id 时为空壳。
+      const durationSeconds = Math.max(0, Number(transit.duration) || 0);
       const segments = Array.isArray(transit.segments) ? transit.segments : [];
 
-      let walkMeters = Math.max(0, Number(cost.walking_distance) || 0);
+      let walkMeters = Math.max(0, Number(transit.walking_distance) || 0);
       if (!walkMeters) {
         segments.forEach(function (seg) {
           if (seg && seg.walking && seg.walking.distance) {
@@ -419,14 +421,12 @@
       let rideSegments = 0;
       segments.forEach(function (seg) {
         if (!seg) return;
-        if (Array.isArray(seg.buslines) && seg.buslines.length) rideSegments += 1;
-        if (seg.railway) rideSegments += 1;
+        const buslines = (seg.bus && Array.isArray(seg.bus.buslines)) ? seg.bus.buslines : [];
+        if (buslines.length) rideSegments += 1;
+        if (seg.railway && (seg.railway.name || seg.railway.id)) rideSegments += 1;
       });
 
-      const costTransfer = Number(cost.transfer);
-      const transfers = Number.isFinite(costTransfer)
-        ? costTransfer
-        : Math.max(0, rideSegments - 1);
+      const transfers = Math.max(0, rideSegments - 1);
 
       const candidate = {
         durationSeconds: durationSeconds,
