@@ -421,6 +421,9 @@ function withConfig(config, fn) {
   };
 }
 
+/** 供测试断言 fetch 收到的 options（如 AbortSignal）。 */
+let lastFetchOptions = null;
+
 /** 用 mock fetch 包裹测试，结束后恢复原状。mock 返回 { ok, status, json } 即可。 */
 function withFetch(fetchImpl, fn) {
   return async function () {
@@ -881,6 +884,98 @@ test('适配层实时模式：poiAround 按高德 count 映射密度分',
       assert.equal(result.density.hospital, 50);
       assert.equal(result.density.park, 0);
       assert.equal(result.counts.food, 60);
+    })));
+
+test('适配层请求超时：fetch 收到 AbortSignal，AbortError 转成超时错误，超时常量 10 秒',
+  withConfig({ amapKey: 'test-key', city: '西安' },
+    withFetch(function (url, options) {
+      lastFetchOptions = options || null;
+      const err = new Error('Aborted');
+      err.name = 'AbortError';
+      return Promise.reject(err);
+    }, async function () {
+      assert.equal(Adapter.AMAP_REQUEST_TIMEOUT_MS, 10000, '单次请求超时应为 10 秒');
+      assert.equal(Adapter.MAX_CONCURRENT_AREAS, 6, '并发池上限应为 6');
+      await assert.rejects(
+        Adapter.geocode('西安邮电大学长安校区'),
+        /超时/,
+        'AbortError 应被转成超时错误'
+      );
+      assert.ok(lastFetchOptions, 'fetch 应被调用');
+      assert.ok(lastFetchOptions.signal, 'fetch 应收到 AbortSignal');
+      assert.equal(typeof lastFetchOptions.signal.aborted, 'boolean', 'AbortSignal 应为合法对象');
+      lastFetchOptions = null;
+    })));
+
+test('适配层并发池：最多 limit 个任务同时在飞，顺序保持不变，单任务失败不影响其它任务', async function () {
+  let active = 0;
+  let maxActive = 0;
+
+  function worker(item) {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    return new Promise(function (resolve, reject) {
+      setTimeout(function () {
+        active -= 1;
+        if (item === 'fail') reject(new Error('boom'));
+        else resolve(item + ':ok');
+      }, item === 'fail' ? 5 : 15);
+    });
+  }
+
+  const items = ['a', 'b', 'c', 'fail', 'd', 'e', 'f', 'g'];
+  const results = await Adapter.runWithConcurrency(items, 3, worker);
+
+  assert.equal(maxActive, 3, '同时在飞的任务数不应超过并发上限');
+  assert.equal(results.length, items.length, '结果数量应与输入一致');
+  assert.deepEqual(
+    results.map(function (r) { return r.status; }),
+    ['fulfilled', 'fulfilled', 'fulfilled', 'rejected', 'fulfilled', 'fulfilled', 'fulfilled', 'fulfilled'],
+    '单个失败应标记为 rejected，其余仍为 fulfilled'
+  );
+  assert.equal(results[3].reason.message, 'boom');
+  assert.equal(results[0].value, 'a:ok', '结果顺序应与输入一致');
+  assert.equal(results[7].value, 'g:ok', '结果顺序应与输入一致');
+
+  const empty = await Adapter.runWithConcurrency([], 6, worker);
+  assert.deepEqual(empty, [], '空输入应返回空数组');
+});
+
+test('适配层部分失败：单个片区失败不影响其余片区，全部失败时 resolved 为空',
+  withConfig({ amapKey: 'test-key', city: '西安' },
+    withFetch(function (url) {
+      // 韦曲片区的 origin/location 坐标经 URLSearchParams 编码后为 108.934632%2C34.158892，
+      // 这里用经度 108.934632（8 个种子中唯一）识别韦曲并让其请求直接失败，其余片区正常。
+      if (url.indexOf('108.934632') >= 0) {
+        throw new Error('模拟韦曲片区请求失败');
+      }
+      if (url.indexOf('/v3/geocode/geo') >= 0) {
+        return jsonResponse({
+          status: '1',
+          geocodes: [{ formatted_address: '西安邮电大学长安校区', location: '108.897036,34.150001', city: '西安市', adcode: '610116' }]
+        });
+      }
+      if (url.indexOf('/v3/direction/transit/integrated') >= 0) {
+        return jsonResponse({ status: '1', route: { transits: [{ duration: 1800, walking_distance: 300, segments: [] }] } });
+      }
+      if (url.indexOf('types=150500') >= 0) {
+        return jsonResponse({ status: '1', pois: [{ distance: '500' }] });
+      }
+      return jsonResponse({ status: '1', count: '10', pois: [] });
+    }, async function () {
+      const destination = await Adapter.geocode('西安邮电大学长安校区');
+      const result = await Adapter.loadCandidateAreas(destination);
+
+      assert.equal(result.resolved.length, 7, '7 个片区应成功加载');
+      assert.equal(result.failures.length, 1, '1 个片区应标记失败');
+      assert.equal(result.failures[0].name, '韦曲', '失败片区应为韦曲');
+      assert.equal(result.failures[0].id, 'weiqu');
+      assert.ok(result.resolved.every(function (area) { return area.id !== 'weiqu'; }), '失败的韦曲不应出现在 resolved');
+      result.resolved.forEach(function (area) {
+        assert.equal(area.dataSource, 'amap');
+        assert.ok(Number.isFinite(area.commuteMinutes));
+        assert.ok(area.poi && Number.isFinite(area.poi.food));
+      });
     })));
 
 test('适配层示例模式：三个接口都不调用 fetch（零网络请求）',

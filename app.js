@@ -36,7 +36,8 @@
     evaluatedById: new Map(),
     selectedId: null,
     compareIds: [],
-    destinationInfo: null
+    destinationInfo: null,
+    loadFailures: []
   };
 
   let refs = null;
@@ -130,64 +131,67 @@
     const seq = requestSeq;
     state.status = 'loading';
     state.error = '';
+    state.loadFailures = [];
     renderMode();
     render();
 
+    // 第一步：解析目的地。解析失败属于全局错误（没有目的地就无法规划任何片区）。
+    let destination;
     try {
-      const destination = await Adapter.geocode(state.destination);
-      const seeds = Adapter.getCandidateAreas();
-
-      const resolved = await Promise.all(seeds.map(async function (seed) {
-        const results = await Promise.all([
-          Adapter.transitRoute({
-            areaId: seed.id,
-            origin: seed.location,
-            destination: destination.location,
-            city: seed.city,
-            cityd: destination.city
-          }),
-          Adapter.poiAround({
-            areaId: seed.id,
-            location: seed.location,
-            radius: 1000
-          })
-        ]);
-        const transit = results[0];
-        const poi = results[1];
-        const isSample = Boolean(transit.isSample && poi.isSample);
-        return Object.assign({}, seed, {
-          commuteMinutes: transit.durationMinutes,
-          transfers: transit.transfers,
-          walkMeters: transit.walkMeters,
-          subwayMeters: transit.subwayMeters,
-          subwayEstimated: transit.subwayEstimated,
-          poi: poi.density,
-          dataSource: isSample ? 'sample' : 'amap'
-        });
-      }));
-
-      if (seq !== requestSeq) return;
-
-      state.destinationInfo = destination;
-      state.areas = resolved;
-      state.compareIds = state.compareIds.filter(function (id) {
-        return resolved.some(function (area) { return area.id === id; });
-      });
-      if (state.selectedId && !resolved.some(function (area) { return area.id === state.selectedId; })) {
-        state.selectedId = null;
-      }
-      state.status = 'ready';
-      recompute();
+      destination = await Adapter.geocode(state.destination);
     } catch (error) {
       if (seq !== requestSeq) return;
       state.status = 'error';
-      state.error = (error && error.message) ? error.message : '加载数据失败';
+      state.error = (error && error.message) ? error.message : '解析目的地失败';
       state.areas = [];
       state.evaluated = [];
       state.evaluatedById = new Map();
       state.destinationInfo = null;
+      state.loadFailures = [];
       render();
+      return;
     }
+    if (seq !== requestSeq) return;
+
+    // 第二步：并发池（最多 6 个片区同时在飞）+ allSettled 语义批量评估片区。
+    // 单个片区失败不清空整页，其余片区仍正常评分；只有全部失败才进入整页错误态。
+    const result = await Adapter.loadCandidateAreas(destination);
+    if (seq !== requestSeq) return;
+
+    const resolved = result.resolved;
+    const failures = result.failures || [];
+
+    if (!resolved.length) {
+      state.status = 'error';
+      state.error = failures.length
+        ? '所有 ' + failures.length + ' 个候选片区的数据加载都失败：' +
+          (failures[0] && failures[0].error && failures[0].error.message ? failures[0].error.message : '未知错误')
+        : '没有可用的候选片区数据';
+      state.areas = [];
+      state.evaluated = [];
+      state.evaluatedById = new Map();
+      state.destinationInfo = null;
+      state.loadFailures = failures;
+      render();
+      return;
+    }
+
+    state.destinationInfo = destination;
+    state.areas = resolved;
+    state.loadFailures = failures;
+    state.compareIds = state.compareIds.filter(function (id) {
+      return resolved.some(function (area) { return area.id === id; });
+    });
+    if (state.selectedId && !resolved.some(function (area) { return area.id === state.selectedId; })) {
+      state.selectedId = null;
+    }
+    state.status = 'ready';
+    if (failures.length) {
+      showNotice(failures.length + ' 个片区加载失败（' +
+        failures.map(function (item) { return item.name; }).join('、') +
+        '），已在列表中标注，其余片区正常评分。');
+    }
+    recompute();
   }
 
   function recompute() {
@@ -240,7 +244,9 @@
     }
 
     const pct = Scoring.weightPercentages(state.weights);
-    refs.listMeta.textContent = '共 ' + state.evaluated.length + ' 个候选片区 · 通勤上限 ' +
+    const failNote = (state.loadFailures && state.loadFailures.length)
+      ? ' · ' + state.loadFailures.length + ' 个片区加载失败' : '';
+    refs.listMeta.textContent = '共 ' + state.evaluated.length + ' 个候选片区' + failNote + ' · 通勤上限 ' +
       state.maxCommute + ' 分钟 · 权重：通勤 ' + pct.commute + '% / 生活便利 ' +
       pct.convenience + '% / 租金友好 ' + pct.rent + '%';
   }
@@ -315,6 +321,24 @@
     '</article>';
   }
 
+  function failureCardHtml(failure) {
+    const message = (failure.error && failure.error.message) ? failure.error.message : '未知错误';
+    return '<article class="area-card is-failed" data-failed-id="' + escapeHtml(failure.id) + '">' +
+      '<div class="card-top">' +
+        '<div class="card-title-wrap">' +
+          '<div class="card-title-line"><h3 class="area-name">' + escapeHtml(failure.name) + '</h3></div>' +
+          '<div class="tag-row"><span class="tag tag-warn">加载失败</span></div>' +
+        '</div>' +
+      '</div>' +
+      '<p class="card-reason">该片区通勤/POI 数据加载失败：' + escapeHtml(message) + '</p>' +
+      '<div class="card-actions">' +
+        '<div class="card-action-buttons">' +
+          '<button type="button" class="btn btn-sm btn-primary" data-action="retry">重新加载全部</button>' +
+        '</div>' +
+      '</div>' +
+    '</article>';
+  }
+
   function renderList() {
     if (state.status === 'loading') {
       refs.areaList.innerHTML = '<div class="state-box"><strong>正在加载候选片区…</strong>' +
@@ -328,11 +352,13 @@
         '</div>';
       return;
     }
-    if (!state.evaluated.length) {
+    const cards = state.evaluated.map(cardHtml).join('');
+    const failureCards = (state.loadFailures || []).map(failureCardHtml).join('');
+    if (!cards && !failureCards) {
       refs.areaList.innerHTML = '<div class="state-box">当前条件下没有候选片区。</div>';
       return;
     }
-    refs.areaList.innerHTML = state.evaluated.map(cardHtml).join('');
+    refs.areaList.innerHTML = cards + failureCards;
   }
 
   /* ------------------------------------------------------------------ */
@@ -541,7 +567,7 @@
 
     const mode = getMode();
     refs.mapNote.textContent = mode.hasKey
-      ? '示意地图：实时模式使用片区经纬度投影（片区坐标为内置近似值），圆环范围按最远片区自适应，位置仅作示意、不用于精确测距。点击点位或右侧列表可选中片区。'
+      ? '示意地图：实时模式使用片区经纬度投影（片区坐标为 2026-12-18 高德地理编码/POI 搜索校准的代表点，非行政边界中心），圆环范围按最远片区自适应，位置仅作示意、不用于精确测距。点击点位或右侧列表可选中片区。'
       : '示意地图：以目的地「' + ((state.destinationInfo && state.destinationInfo.name) || DEFAULT_DESTINATION) +
         '」为中心，点位按片区相对方位角与 1–5 级距离等级绘制，不代表真实地理比例。点位颜色与大小反映综合分，点击点位或右侧列表可选中片区。';
 

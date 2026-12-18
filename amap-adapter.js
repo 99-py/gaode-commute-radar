@@ -32,8 +32,14 @@
 
   /**
    * 内置示例片区（8 个西安真实片区名）。
-   * 注意：除片区名外，坐标、通勤时间、换乘、步行、地铁站距离、POI 密度分、租金区间
-   * 全部是演示用示例数值，不是真实测量或真实市场数据。
+   * 注意：通勤时间、换乘、步行、地铁站距离、POI 密度分、租金区间仍全部是演示用示例数值，
+   * 不是真实测量或真实市场数据。
+   *
+   * location：2026-12-18 用高德 Web 服务地理编码 / POI 搜索校准的片区代表点（高德校准值），
+   * 不是行政边界中心点。来源：
+   *   长安大学城 = POI「长安大学城」；郭杜 = 地理编码「郭杜街道」；韦曲 = 地理编码「韦曲街道」；
+   *   航天城 = POI「西安航天基地」；电子城 = POI「赛格电子市场」（电子一路）；
+   *   小寨 = 地理编码「小寨」；大雁塔 = 地理编码「大雁塔」；曲江 = POI「曲江池遗址公园」。
    *
    * 示意地图补充字段（仅示例模式 / 真实模式回退时使用）：
    *   - bearing: 以目的地为原点的方位角，0° = 正北，顺时针增加；
@@ -45,7 +51,7 @@
       id: 'changandaxuecheng',
       name: '长安大学城',
       city: '西安',
-      location: { lng: 108.833, lat: 34.166 },
+      location: { lng: 108.912953, lat: 34.158622 },
       bearing: 70,
       distanceLevel: 1,
       commuteMinutes: 12,
@@ -60,7 +66,7 @@
       id: 'guodu',
       name: '郭杜',
       city: '西安',
-      location: { lng: 108.866, lat: 34.160 },
+      location: { lng: 108.869025, lat: 34.160310 },
       bearing: 100,
       distanceLevel: 2,
       commuteMinutes: 16,
@@ -75,7 +81,7 @@
       id: 'weiqu',
       name: '韦曲',
       city: '西安',
-      location: { lng: 108.942, lat: 34.153 },
+      location: { lng: 108.934632, lat: 34.158892 },
       bearing: 97,
       distanceLevel: 3,
       commuteMinutes: 22,
@@ -90,7 +96,7 @@
       id: 'hangtiancheng',
       name: '航天城',
       city: '西安',
-      location: { lng: 108.965, lat: 34.176 },
+      location: { lng: 108.974975, lat: 34.177975 },
       bearing: 84,
       distanceLevel: 3,
       commuteMinutes: 31,
@@ -105,7 +111,7 @@
       id: 'dianzicheng',
       name: '电子城',
       city: '西安',
-      location: { lng: 108.928, lat: 34.205 },
+      location: { lng: 108.914026, lat: 34.216299 },
       bearing: 64,
       distanceLevel: 3,
       commuteMinutes: 38,
@@ -120,7 +126,7 @@
       id: 'xiaozhai',
       name: '小寨',
       city: '西安',
-      location: { lng: 108.945, lat: 34.232 },
+      location: { lng: 108.946214, lat: 34.224873 },
       bearing: 55,
       distanceLevel: 4,
       commuteMinutes: 42,
@@ -135,7 +141,7 @@
       id: 'dayanta',
       name: '大雁塔',
       city: '西安',
-      location: { lng: 108.965, lat: 34.220 },
+      location: { lng: 108.964176, lat: 34.218229 },
       bearing: 64,
       distanceLevel: 4,
       commuteMinutes: 48,
@@ -150,7 +156,7 @@
       id: 'qujiang',
       name: '曲江',
       city: '西安',
-      location: { lng: 108.990, lat: 34.205 },
+      location: { lng: 108.984261, lat: 34.202160 },
       bearing: 73,
       distanceLevel: 5,
       commuteMinutes: 55,
@@ -289,6 +295,9 @@
     return 'https://restapi.amap.com' + path + '?' + search.toString();
   }
 
+  /** 单次高德 Web 服务请求超时时间（毫秒）。超时会中止请求并抛错，避免请求悬挂卡死页面。 */
+  const AMAP_REQUEST_TIMEOUT_MS = 10000;
+
   async function amapRequest(path, params) {
     const config = getConfig();
     if (!config.amapKey) {
@@ -296,11 +305,26 @@
     }
     const url = buildUrl(path, Object.assign({ key: config.amapKey, output: 'JSON' }, params));
 
+    // 用 AbortController 给请求加 10 秒超时；老浏览器不支持 AbortController 时退化为不设超时。
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller
+      ? setTimeout(function () { controller.abort(); }, AMAP_REQUEST_TIMEOUT_MS)
+      : null;
+
     let response;
     try {
-      response = await fetch(url, { method: 'GET', mode: 'cors' });
+      response = await fetch(url, {
+        method: 'GET',
+        mode: 'cors',
+        signal: controller ? controller.signal : undefined
+      });
     } catch (error) {
+      if (controller && error && error.name === 'AbortError') {
+        throw new Error('高德接口请求超时（' + Math.round(AMAP_REQUEST_TIMEOUT_MS / 1000) + ' 秒未响应）');
+      }
       throw new Error('无法连接高德 Web 服务（请检查网络或浏览器跨域限制）：' + (error && error.message ? error.message : '网络错误'));
+    } finally {
+      if (timer) clearTimeout(timer);
     }
     if (!response.ok) {
       throw new Error('高德接口 HTTP 错误：' + response.status);
@@ -583,11 +607,101 @@
     };
   }
 
+  /** 实时加载候选片区时，最多同时在飞的片区请求数（并发池上限）。 */
+  const MAX_CONCURRENT_AREAS = 6;
+
+  /**
+   * 并发池：以最多 limit 个任务同时在飞的方式处理 items，其余任务排队等待。
+   * 单个任务失败不会中断其它任务；返回与 Promise.allSettled 一致的
+   * { status: 'fulfilled', value } 或 { status: 'rejected', reason } 数组（顺序与 items 一致）。
+   */
+  async function runWithConcurrency(items, limit, worker) {
+    const list = Array.isArray(items) ? items : [];
+    const max = Math.max(1, Math.round(Number(limit) || 1));
+    const results = new Array(list.length);
+    let nextIndex = 0;
+
+    async function runner() {
+      while (true) {
+        const index = nextIndex;
+        nextIndex += 1;
+        if (index >= list.length) return;
+        try {
+          results[index] = { status: 'fulfilled', value: await worker(list[index], index) };
+        } catch (reason) {
+          results[index] = { status: 'rejected', reason: reason };
+        }
+      }
+    }
+
+    const workerCount = Math.min(max, list.length);
+    const workers = [];
+    for (let i = 0; i < workerCount; i += 1) {
+      workers.push(runner());
+    }
+    await Promise.all(workers);
+    return results;
+  }
+
+  /** 组装单个片区的通勤 + POI 数据，返回与 app.js 渲染结构一致的片区对象。 */
+  async function loadAreaData(seed, destination) {
+    const results = await Promise.all([
+      transitRoute({
+        areaId: seed.id,
+        origin: seed.location,
+        destination: destination.location,
+        city: seed.city,
+        cityd: destination.city
+      }),
+      poiAround({
+        areaId: seed.id,
+        location: seed.location,
+        radius: 1000
+      })
+    ]);
+    const transit = results[0];
+    const poi = results[1];
+    const isSample = Boolean(transit.isSample && poi.isSample);
+    return Object.assign({}, seed, {
+      commuteMinutes: transit.durationMinutes,
+      transfers: transit.transfers,
+      walkMeters: transit.walkMeters,
+      subwayMeters: transit.subwayMeters,
+      subwayEstimated: transit.subwayEstimated,
+      poi: poi.density,
+      dataSource: isSample ? 'sample' : 'amap'
+    });
+  }
+
+  /**
+   * 批量评估候选片区（供 app.js 调用）：并发池 + allSettled 语义。
+   * 单个片区失败不影响其余片区；返回 { resolved, failures }，
+   * failures 为 { id, name, error } 数组；resolved 为空表示全部失败，由上层进入整页错误态。
+   */
+  async function loadCandidateAreas(destination) {
+    const seeds = getCandidateAreas();
+    const settled = await runWithConcurrency(seeds, MAX_CONCURRENT_AREAS, function (seed) {
+      return loadAreaData(seed, destination);
+    });
+    const resolved = [];
+    const failures = [];
+    settled.forEach(function (result, index) {
+      if (result.status === 'fulfilled') {
+        resolved.push(result.value);
+      } else {
+        failures.push({ id: seeds[index].id, name: seeds[index].name, error: result.reason });
+      }
+    });
+    return { resolved: resolved, failures: failures };
+  }
+
   return {
     DEFAULT_CITY: DEFAULT_CITY,
     DEFAULT_DESTINATION_NAME: SAMPLE_DESTINATION.name,
     DEFAULT_DESTINATION_ADDRESS: SAMPLE_DESTINATION.address,
     POI_CATEGORIES: POI_CATEGORIES,
+    AMAP_REQUEST_TIMEOUT_MS: AMAP_REQUEST_TIMEOUT_MS,
+    MAX_CONCURRENT_AREAS: MAX_CONCURRENT_AREAS,
     getConfig: getConfig,
     getKeySource: getKeySource,
     setSessionKey: setSessionKey,
@@ -599,6 +713,9 @@
     parseTransit: parseTransit,
     geocode: geocode,
     poiAround: poiAround,
-    transitRoute: transitRoute
+    transitRoute: transitRoute,
+    runWithConcurrency: runWithConcurrency,
+    loadAreaData: loadAreaData,
+    loadCandidateAreas: loadCandidateAreas
   };
 });
