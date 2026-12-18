@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="实习/租房通勤雷达：输入学校或公司地址、通勤上限与偏好权重，比较西安候选居住片区的通勤、生活便利与租金友好度。">
+  <title>实习/租房通勤雷达 · 探图者计划</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 44 44" aria-hidden="true" focusable="false">
+          <rect width="44" height="44" rx="12" fill="#0f3d91"/>
+          <circle cx="22" cy="22" r="14" fill="none" stroke="#5f8fe8" stroke-width="1.5"/>
+          <circle cx="22" cy="22" r="8.5" fill="none" stroke="#8fb4ff" stroke-width="1.5"/>
+          <circle cx="22" cy="22" r="2.8" fill="#7ef0c9"/>
+          <path d="M22 22 L32.5 11.5 A15 15 0 0 1 36 19" fill="rgba(126,240,201,.28)" stroke="#7ef0c9" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        <div class="brand-text">
+          <p class="brand-kicker">2026 高德空间智能开发者大赛 · 探图者计划</p>
+          <h1>实习/租房通勤雷达</h1>
+        </div>
+      </div>
+      <p class="value-prop">把学校与公司的通勤距离，翻译成一份能直接用来找房的片区清单。</p>
+      <span id="modeBadge" class="mode-badge mode-sample">示例数据模式</span>
+    </div>
+  </header>
+
+  <div class="container">
+    <p id="modeBanner" class="mode-banner banner-sample" role="note">
+      示例数据模式：当前未配置高德 Key。页面中的通勤时间、换乘、步行、POI 密度分与租金区间均为内置演示数值，不代表真实高德结果或真实租金。
+    </p>
+
+    <main class="layout">
+      <!-- 左：输入与权重 -->
+      <aside class="panel controls" aria-label="输入与偏好设置">
+        <div class="panel-heading">
+          <h2>通勤条件</h2>
+          <p class="panel-kicker">输入目的地与偏好</p>
+        </div>
+
+        <form id="destinationForm" class="form" novalidate>
+          <div class="field">
+            <label for="destinationInput">学校 / 公司地址</label>
+            <div class="input-row">
+              <input id="destinationInput" name="destination" type="text" autocomplete="off"
+                     placeholder="例：西安邮电大学长安校区"
+                     value="西安邮电大学长安校区"
+                     aria-describedby="destinationHint">
+              <button type="submit" class="btn btn-primary">生成推荐</button>
+            </div>
+            <p id="destinationHint" class="field-hint">示例模式不解析真实地址，统一按内置目的地计算。</p>
+            <button type="button" id="exampleBtn" class="link-btn">使用示例：西安邮电大学长安校区</button>
+          </div>
+        </form>
+
+        <div class="divider"></div>
+
+        <div class="field">
+          <div class="field-head">
+            <label for="maxCommuteInput">可接受通勤上限</label>
+            <output id="maxCommuteValue" for="maxCommuteInput" class="value-pill">45 分钟</output>
+          </div>
+          <input id="maxCommuteInput" type="range" min="15" max="90" step="1" value="45">
+          <div class="range-scale"><span>15 分钟</span><span>90 分钟</span></div>
+          <p class="field-hint">超出上限的片区会被标记并降权（×0.7 且最高 55 分）。</p>
+        </div>
+
+        <div class="divider"></div>
+
+        <fieldset class="weight-fieldset">
+          <legend>偏好权重</legend>
+
+          <div class="weight-row">
+            <div class="field-head">
+              <label for="weightCommute">通勤优先</label>
+              <output id="weightCommutePct" for="weightCommute" class="value-pill">50%</output>
+            </div>
+            <input id="weightCommute" type="range" min="0" max="10" step="1" value="5" data-weight="commute">
+          </div>
+
+          <div class="weight-row">
+            <div class="field-head">
+              <label for="weightConvenience">生活便利</label>
+              <output id="weightConveniencePct" for="weightConvenience" class="value-pill">30%</output>
+            </div>
+            <input id="weightConvenience" type="range" min="0" max="10" step="1" value="3" data-weight="convenience">
+          </div>
+
+          <div class="weight-row">
+            <div class="field-head">
+              <label for="weightRent">租金友好</label>
+              <output id="weightRentPct" for="weightRent" class="value-pill">20%</output>
+            </div>
+            <input id="weightRent" type="range" min="0" max="10" step="1" value="2" data-weight="rent">
+          </div>
+
+          <p id="weightHint" class="field-hint">权重会自动归一化，无需手动凑满 100%。</p>
+        </fieldset>
+
+        <button type="button" id="resetBtn" class="btn btn-ghost btn-block">恢复默认设置</button>
+
+        <div class="control-note">
+          <strong>当前数据口径</strong>
+          <p id="controlDataNote">示例数据模式：通勤、换乘、步行、POI 密度分、租金区间全部为内置演示数值。</p>
+        </div>
+      </aside>
+
+      <!-- 中：示意地图、榜首解读与片区列表 -->
+      <section class="results" aria-label="候选居住片区">
+        <section class="panel map-panel" aria-label="片区示意地图">
+          <div class="map-head">
+            <div>
+              <p class="eyebrow">示意地图</p>
+              <h2>以目的地为中心的片区分布</h2>
+              <p class="panel-kicker">点位颜色与大小反映综合分，点击点位查看片区详情</p>
+            </div>
+            <div id="mapLegend" class="map-legend" aria-label="综合分颜色图例"></div>
+          </div>
+          <div id="mapCanvas" class="map-canvas" role="group" aria-label="片区点位示意图"></div>
+          <p id="mapNote" class="map-note">示意地图：点位按片区相对方位角与距离等级绘制，不代表真实地理比例。</p>
+        </section>
+
+        <section class="panel recommend-panel" aria-label="榜首推荐解读">
+          <div class="panel-heading">
+            <p class="eyebrow">智能推荐解释</p>
+            <h2>榜首片区怎么选</h2>
+            <p class="panel-kicker">规则生成 · 为什么推荐 / 适合谁 / 短板 / 通勤与生活平衡</p>
+          </div>
+          <div id="recommendContent" class="panel-body"></div>
+        </section>
+
+        <div class="panel results-head">
+          <div class="results-title-row">
+            <div>
+              <p class="eyebrow">推荐结果</p>
+              <h2>候选居住片区</h2>
+            </div>
+            <div id="sortGroup" class="sort-group" role="group" aria-label="排序方式">
+              <button type="button" class="sort-btn is-active" data-sort="score" aria-pressed="true">综合评分</button>
+              <button type="button" class="sort-btn" data-sort="commute" aria-pressed="false">通勤时间</button>
+              <button type="button" class="sort-btn" data-sort="convenience" aria-pressed="false">生活便利</button>
+            </div>
+          </div>
+          <p id="destinationSummary" class="destination-summary"></p>
+          <p id="listMeta" class="list-meta"></p>
+          <p id="notice" class="notice" role="status" aria-live="polite"></p>
+        </div>
+        <div id="areaList" class="area-list" aria-live="polite"></div>
+      </section>
+
+      <!-- 右：详情与对比 -->
+      <aside id="inspector" class="inspector" aria-label="片区详情与对比">
+        <section class="panel inspector-panel" id="detailPanel">
+          <div class="panel-heading">
+            <h2>片区详情</h2>
+            <p class="panel-kicker">评分拆解与指标</p>
+          </div>
+          <div id="detailContent" class="panel-body">
+            <div class="empty-state">正在加载片区详情…</div>
+          </div>
+        </section>
+
+        <section class="panel inspector-panel">
+          <div class="panel-heading">
+            <h2>片区对比</h2>
+            <p class="panel-kicker">最多同时选择 3 个</p>
+          </div>
+          <div id="compareContent" class="panel-body">
+            <div class="empty-state">正在加载片区对比…</div>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <p>实习/租房通勤雷达 · 2026 高德空间智能开发者大赛「探图者计划」演示骨架</p>
+    <p>纯静态实现，无外部 CDN，可断网打开；示例数据 ≠ 真实高德数据，租金区间与示意地图相对位置在任何模式下均为示例。</p>
+  </footer>
+
+  <script src="config.js"></script>
+  <script src="scoring.js"></script>
+  <script src="amap-adapter.js"></script>
+  <script src="map-model.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
