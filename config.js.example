@@ -2,20 +2,20 @@
  * config.js.example —— 高德 Key 配置示例
  *
  * 用法：
- *   - 项目已附带默认空的 config.js，通常直接编辑 config.js 即可；
- *   - 若 config.js 被删除，可复制本文件为 config.js：
- *       cp config.js.example config.js
- *     然后在 config.js 的 amapKey 引号内填入你自己的「Web 服务 API Key」。
+ *   - 项目已附带默认空的 config.js（被仓库跟踪、Key 为空）；
+ *   - 推荐用页面左栏「用自己的高德 Key 切真实数据」输入：Key 只存浏览器 sessionStorage（优先），不进仓库；
+ *   - 若需本地持久化：复制本文件为 config.local.js（已被 .gitignore 忽略）填入 Key，
+ *     不要编辑被仓库跟踪且 Key 为空的 config.js 去放真实 Key。
  *
  * 注意：
  *   - 这里只应填「Web 服务」类型的 Key（用于 restapi.amap.com 的
  *     /v3/geocode/geo、/v3/place/around、/v3/direction/transit/integrated 接口），
  *     不是 Web 端 JS API 的 Key。
- *   - Key 只能写在这个 config.js 文件中，应用代码只通过 window.RADAR_CONFIG.amapKey 读取。
+ *   - Key 优先从页面会话（sessionStorage）读取，其次从 config.js（window.RADAR_CONFIG.amapKey）读取。
  *   - 不要把真实 Key 提交到公开仓库；也不要把真实 Key 写进 README、HTML、测试或截图。
  *   - amapKey 留空或只有空白字符时，应用自动使用内置示例数据，并在页面显示「示例数据模式」。
- *   - 高德控制台需要为这个 Key 配置调用来源白名单（本地演示可先确认是否允许 localhost / file 场景；
- *     若浏览器直接请求被 CORS 拦截，需改用高德 JS API 或自建轻量代理，见 README）。
+ *   - 高德 Web 服务 REST 接口已实测返回 Access-Control-Allow-Origin: *、前端可直连；
+ *     生产环境仍建议把 Key 收到服务端代理，避免公开页面泄露 Key 配额，见 README。
  */
 window.RADAR_CONFIG = {
   // 在下一行的两个单引号之间填入你的 Key；留空 = 示例数据模式。

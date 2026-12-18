@@ -1,12 +1,21 @@
 # 实习/租房通勤雷达
 
-2026 高德空间智能开发者大赛「探图者计划」可演示 Web 应用骨架。
+2026 高德空间智能开发者大赛「探图者计划」可演示 Web 应用。
 
 > 把学校与公司的通勤距离，翻译成一份能直接用来找房的片区清单。
 
 输入学校/公司地址、可接受通勤上限和偏好权重（通勤 / 生活便利 / 租金友好），页面给出候选居住片区的通勤时间、换乘、步行与地铁站距离、生活 POI 密度分、租金参考区间、综合评分和一句推荐理由，并用原生 SVG 示意地图展示片区的相对方位、综合分颜色/大小，点击点位与详情联动；同时为榜首片区生成“为什么推荐 / 适合谁 / 短板 / 通勤与生活平衡”四段式规则解读。支持按综合分 / 通勤 / 便利排序，并可点选片区查看详情、横向对比最多 3 个片区。
 
 当前默认运行在**示例数据模式**：不联网、不需要安装依赖、不需要构建，双击 `index.html` 即可演示。
+
+---
+
+## 交付索引
+
+- 体验链接：https://99-py.github.io/gaode-commute-radar/
+- 仓库：https://github.com/99-py/gaode-commute-radar
+- 方案文档：[docs/方案文档.md](docs/方案文档.md)（同目录另有 `docs/方案文档.pdf`）
+- 演示脚本：[docs/演示脚本.md](docs/演示脚本.md)
 
 ---
 
@@ -54,8 +63,9 @@ gaode-commute-radar/
 ├── amap-adapter.js       # 高德数据适配层：geocode / poiAround / transitRoute，示例片区含方位角与距离等级
 ├── map-model.js          # 示意地图纯函数模型：方位角定位、综合分样式、真实模式经纬度投影
 ├── scoring.test.js       # 评分 + 适配层示例模式 + 地图模型 + 推荐解读测试（node 直接运行）
-├── config.js             # 运行时配置，默认 amapKey: ''（默认示例数据模式）
+├── config.js             # 运行时配置，默认 amapKey: ''（默认示例数据模式，被仓库跟踪）
 ├── config.js.example     # 高德 Key 配置示例与说明（占位为空，不含真实 Key）
+├── .gitignore            # 忽略 config.local.js 等填了 Key 的本地配置与临时文件（保留 *.pdf）
 ├── docs/方案文档.md      # 业务问题、产品方案、高德能力清单、评分模型、价值与展望
 ├── docs/演示脚本.md      # 5 分钟内逐段演示脚本（时间码 / 画面操作 / 旁白）
 └── README.md             # 本文件
@@ -63,7 +73,7 @@ gaode-commute-radar/
 
 - 纯静态实现：`index.html + styles.css + app.js`，原生 JS，无构建步骤、无外部 CDN、无第三方依赖。
 - `scoring.js` 不依赖 DOM / 网络 / 时间，可被测试直接引用。
-- `app.js` 不读取、不打印任何 Key；是否需要真实接口完全由 `amap-adapter.js` 根据 `config.js` 判断。
+- `app.js` 不读取、不打印任何 Key；是否需要真实接口完全由 `amap-adapter.js` 根据「sessionStorage 优先、config.js 兜底」的 Key 判定。
 
 ---
 
@@ -109,15 +119,15 @@ gaode-commute-radar/
 | --- | --- | --- | --- |
 | `geocode(address)` | `GET https://restapi.amap.com/v3/geocode/geo` | 内置目的地「西安邮电大学长安校区」的示例坐标，不解析输入地址 | 取 `geocodes[0]`，整理为 `{ name, address, city, adcode, location:{lng,lat}, isSample:false }` |
 | `poiAround({ location, radius, areaId })` | `GET https://restapi.amap.com/v3/place/around` | 返回该片区内置四项密度分 `{ food, market, hospital, park }` | 对餐饮（050000）、超市（060400）、医院（090100）、公园（110100）各请求一次，用 `count` 按阈值映射为 0–100 密度分；阈值在 `POI_CATEGORIES` 中，可校准 |
-| `transitRoute({ origin, destination, city, cityd, areaId })` | `GET https://restapi.amap.com/v3/direction/transit/integrated` | 返回该片区内置的 `durationMinutes / transfers / walkMeters / subwayMeters` | 在 `route.transits` 中取 `cost.duration` 最短方案；换乘由 `cost.transfer` 或乘车段数推算；步行距离取 `cost.walking_distance` 或累加步行段；地铁站距离用周边 `types=150500` 最近地铁站（3 公里内），查不到时回退 3000 米 |
+| `transitRoute({ origin, destination, city, cityd, areaId })` | `GET https://restapi.amap.com/v3/direction/transit/integrated` | 返回该片区内置的 `durationMinutes / transfers / walkMeters / subwayMeters` | 在 `route.transits` 中取顶层 `duration`（秒，兼容旧版 `cost.duration`）最短方案，耗时 ≤0 或无法解析的方案跳过、全部无效时报错；换乘由乘车段数（`seg.bus.buslines` / `seg.railway`）推导；步行距离取顶层 `walking_distance`（米，兼容 `cost.walking_distance`），缺失时累加步行段；地铁站距离用周边 `types=150500` 最近地铁站（3 公里内），无站或查询失败时按 3000 米估算并标注 |
 
 ### 4.1 模式判定与 Key 安全
 
-- 适配层只从 `window.RADAR_CONFIG.amapKey` 读取 Key（`config.js`）。
+- 适配层优先读取页面左栏临时填入、只存浏览器 sessionStorage 的 Key，其次 `window.RADAR_CONFIG.amapKey`（`config.js`）；公开链接默认无 Key、示例模式。
 - `amapKey` 缺失、为空字符串或只有空白字符时：自动进入**示例数据模式**，三个接口都直接返回内置数据，不调用 `fetch`，不发任何网络请求。
 - 页面会同时显示：顶部徽标「示例数据模式」、提示条说明、卡片/详情上的「示例数据」标签、租金旁的「示例」标签。
-- `amapKey` 非空时进入「高德实时模式」，顶部徽标和提示条切换为实时模式样式，并说明候选片区仍是内置种子、租金仍为示例。
-- 仓库内不包含任何真实 Key；请勿把真实 Key 写进 `config.js.example`、README、HTML、测试或截图。真实项目中应把填了 Key 的 `config.js` 加入 `.gitignore`。
+- `amapKey` 非空时进入「高德实时模式」，顶部徽标和提示条切换为实时模式样式，并区分 Key 来源（会话 Key / config Key），说明候选片区仍是内置种子、租金仍为示例。
+- 仓库内不包含任何真实 Key；`config.js` 被仓库跟踪但 Key 为空。请勿把真实 Key 写进 `config.js`（会被提交）、`config.js.example`、README、HTML、测试或截图；优先用页面会话输入 Key，若确需本地持久化可复制为 `config.local.js`（已加入 `.gitignore`，不会被跟踪）。
 
 ---
 
@@ -130,24 +140,22 @@ gaode-commute-radar/
    - 按控制台要求配置 IP / 域名白名单（本地演示可先用测试 Key 验证）。
 
 2. **填写配置**
-   - 项目已自带默认空的 `config.js`，直接编辑其中的 `amapKey`（或参考 `config.js.example` 说明）。
-   - 保留 `city: '西安'` 或改成候选片区所在城市；Key 只写在 `config.js` 中，不要提交到公开仓库。
+   - 推荐用页面左栏「用自己的高德 Key 切真实数据」输入：Key 只存浏览器 sessionStorage（**sessionStorage 优先**），关标签页即清除，不进仓库。
+   - 也可本地兜底：复制 `config.js.example` 为 `config.local.js` 填入 Key（该文件已被 `.gitignore` 忽略）；不要编辑被仓库跟踪且为空 Key 的 `config.js` 去放真实 Key。
+   - 保留 `city: '西安'` 或改成候选片区所在城市。
 
 3. **验证三个真实接口**
    - 打开页面，确认顶部变为「高德实时模式」；输入 `西安邮电大学长安校区`，观察是否正常返回 8 个片区的卡片。
    - 地址解析失败时，页面会进入错误状态并显示「重试」，不会静默伪装成示例数据。
-   - 若浏览器控制台报跨域 / CORS 或网络错误：高德 Web 服务 REST 接口原本偏服务端调用，纯前端直连可能被浏览器拦截。可三选一：
-     a. 在高德控制台确认当前调用来源是否允许直接访问；
-     b. 改用高德 JS API 2.0（需同时配置 Key 与安全密钥）并重写适配层；
-     c. 增加一个轻量服务端代理（Key 只放在服务端），让 `amap-adapter.js` 改为请求代理地址（生产环境推荐）。
+   - 跨域说明：已实测高德 Web 服务 REST 接口返回 `Access-Control-Allow-Origin: *`，前端可直连；但把 Key 写进公开页面会被任何人抄走盗用配额，因此生产环境仍建议增加轻量服务端代理（Key 只放在服务端），让 `amap-adapter.js` 改为请求代理地址。
 
 4. **校准 POI 密度阈值**
    - `POI_CATEGORIES` 中每项 `fullCount` 是 1000 米半径内拿满分的 POI 数量（当前为餐饮 120 / 超市 25 / 医院 8 / 公园 5），属于演示估计值。
    - 接入后用真实数据抽样校准，并把「密度分」口径写进产品说明；不要把它宣传为官方指数。
 
 5. **核对公交路径字段**
-   - 检查真实返回的 `route.transits[].cost.duration`、`cost.transfer`、`cost.walking_distance` 与 `segments` 结构是否与当前解析一致。
-   - 地铁站距离目前用 `types=150500` 周边 3 公里最近地铁站估算；若类型码或距离字段有变化，需要调整 `nearestSubwayMeters`。无地铁站时回退 3000 米，建议在 UI 上进一步标注「估算」。
+   - 当前解析取 `route.transits[].duration`（秒，兼容 `cost.duration`）与 `walking_distance`（米，兼容 `cost.walking_distance`），换乘由乘车段数量推导；若字段结构有变化需调整 `parseTransit`。
+   - 地铁站距离目前用 `types=150500` 周边 3 公里最近地铁站估算；若类型码或距离字段有变化，需要调整 `nearestSubwayMeters`。无地铁站或查询失败时按 3000 米估算，并在结果（`subwayEstimated`）与 UI 上标注「估算」，不静默回退。
 
 6. **替换候选片区种子（从示例走向真实产品）**
    - 当前实时模式仍以内置 8 个西安片区的名称、近似坐标作为种子。真实接入后应：
@@ -189,20 +197,21 @@ gaode-commute-radar/
 node scoring.test.js
 ```
 
-当前测试共 24 项，覆盖：
+当前测试共 36 项，覆盖：
 
 - 权重归一化、百分比合计 100；
 - 权重变化影响排序（通勤 / 生活便利 / 租金优先时榜首不同）；
 - 通勤超上限的片区被标记、按 70% 降权且封顶 55 分，恰好等于上限不算超限；
 - 多种权重、上限与极端输入下，所有评分均在 0–100 区间；
-- 生活便利四项权重、租金友好映射与区间写反修正；
+- 生活便利四项权重、租金友好映射与区间写反修正，缺失租金给中性 50 分；
 - 排序不修改入参、按通勤/便利排序正确、`rank` 连续；
-- 对比列表最多 3 个，满员拒绝新增、移除后可再加入；
-- 适配层示例模式：Key 为空/空白时自动走示例数据、Key 只从 config 读取、8 个片区与三个接口均返回合法示例数据且不联网；
+- 对比列表最多 3 个、满员拒绝新增、上限小数取整；
+- 适配层示例模式：Key 为空/空白时自动走示例数据、8 个片区与三个接口均返回合法示例数据且零 fetch；
+- 适配层 mock 实时模式：`parseTransit` 顶层 `duration` / `walking_distance` 解析与 `cost` 回退、最快方案选择、无效方案跳过/全部无效抛错、`geocode` 解析、`poiAround` 按 count 映射密度分、字符串坐标数值校验、sessionStorage Key 优先于 config；
 - 示意地图模型：8 个示例片区均带合法方位角与距离等级，点位颜色分档与半径随综合分变化，方位角换算方向正确，示例点位全部落在示意圆内；真实模式经纬度投影的方向/距离/越界收拢/异常坐标回退；
 - 榜首推荐解读：四段结构与权重拆解完整，超上限片区明确提示降权与超出上限，权重变化会改变主导维度与适住人群文案，无效入参返回 null。
 
-本次实测结果：**24/24 项通过**（Node v24.22.1）。
+本次实测结果：**36/36 项通过**（Node v24.22.1）。
 
 ---
 
@@ -213,7 +222,7 @@ node scoring.test.js
 - **片区坐标为近似示例值**：实时模式的公交路径以这些内置坐标为起点，通勤结果会受坐标误差影响。
 - **租金数据始终为示例**：尚未接入任何真实租金数据源，租金牌照与口径也未定义。
 - **POI 密度阈值未校准**：`POI_CATEGORIES.fullCount` 为演示估计值，真实模式下仅作粗映射。
-- **浏览器直连高德 REST 可能受 CORS 限制**：尚未提供代理或 JS API 版本；生产环境需要把 Key 放到服务端。
+- **前端已可直连高德 REST**：已实测返回 `Access-Control-Allow-Origin: *`，前端可直连；但生产环境仍需把 Key 放到服务端代理，避免公开页面泄露 Key 配额。
 - **示意地图不是真实地图**：当前用原生 SVG 绘制示意点位，示例模式按方位角与距离等级定位；实时模式虽预留经纬度投影并可用内置近似坐标试算，但尚未接入高德地图 JS API、未补全真实片区中心点，也不能绘制真实通勤路径或按真实比例测距。
 - **榜首解读为规则生成**：`buildRecommendation` 不调用大模型，文案由当前指标与权重按固定规则拼接，复杂语义表达有限，但可离线、可测试、可复现。
 - **无状态持久化**：不保存用户输入、权重、对比列表；刷新即恢复默认。

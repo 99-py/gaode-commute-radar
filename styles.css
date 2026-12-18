@@ -255,7 +255,8 @@ button {
   align-items: stretch;
 }
 
-.input-row input[type="text"] {
+.input-row input[type="text"],
+.input-row input[type="password"] {
   flex: 1 1 auto;
   min-width: 0;
   width: 100%;
@@ -267,7 +268,8 @@ button {
   line-height: 1.4;
 }
 
-.input-row input[type="text"]:focus {
+.input-row input[type="text"]:focus,
+.input-row input[type="password"]:focus {
   border-color: var(--primary);
   outline: 2px solid var(--primary-soft);
   outline-offset: 0;
@@ -1622,3 +1624,18 @@ input[type="range"] {
     padding: 0 16px 24px;
   }
 }
+
+.key-box {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+}
+.key-box summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-soft);
+}
+.key-box .input-row { margin-top: 8px; }

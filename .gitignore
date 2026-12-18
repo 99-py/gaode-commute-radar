@@ -1,0 +1,19 @@
+# 本地填了高德 Key 的配置（config.js 保持空 Key 被仓库跟踪，切勿把真实 Key 写入 config.js 提交；
+# 优先用页面会话输入 Key，其次可复制一份本地的 config.local.js 存放）
+config.local.js
+config.local.*.js
+
+# 系统与编辑器临时文件（注意：*.pdf 不在此列，docs/方案文档.pdf 需保持跟踪）
+.DS_Store
+Thumbs.db
+*.tmp
+*.temp
+*.log
+*.swp
+*~
+*#
+
+# 依赖与构建产物
+node_modules/
+dist/
+build/

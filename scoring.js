@@ -179,10 +179,26 @@
   /**
    * 租金友好分（0-100）：用租金区间中位数映射，800 元及以下 = 100 分，2800 元及以上 = 0 分。
    * 区间上下限写反时会自动纠正。
+   * 缺少租金数据（rentMin/rentMax 任一未提供或非法）时不参与高分，返回中性 50 分并标记 missing。
    */
   function evaluateRent(rentMin, rentMax) {
-    let min = Math.max(0, toFiniteNumber(rentMin, 0));
-    let max = Math.max(0, toFiniteNumber(rentMax, 0));
+    const hasMin = rentMin !== undefined && rentMin !== null && rentMin !== '' && Number.isFinite(Number(rentMin));
+    const hasMax = rentMax !== undefined && rentMax !== null && rentMax !== '' && Number.isFinite(Number(rentMax));
+
+    if (!hasMin || !hasMax) {
+      return {
+        score: 50,
+        min: 0,
+        max: 0,
+        mid: 0,
+        missing: true,
+        floor: RENT_FLOOR,
+        ceiling: RENT_CEILING
+      };
+    }
+
+    let min = Math.max(0, Number(rentMin));
+    let max = Math.max(0, Number(rentMax));
     if (min > max) {
       const tmp = min;
       min = max;
@@ -199,13 +215,14 @@
       min: min,
       max: max,
       mid: mid,
+      missing: false,
       floor: RENT_FLOOR,
       ceiling: RENT_CEILING
     };
   }
 
   /**
-   * 根据评估结果生成一句推荐理由（纯函数，始终带租金示例标注）。
+   * 根据评估结果生成一句推荐理由（纯函数；缺失租金时明确提示暂无数据）。
    */
   function buildReason(result) {
     const commute = result.commute;
@@ -230,7 +247,9 @@
       lifeText = '生活配套一般，建议实地看看';
     }
 
-    const rentText = '租金参考 ' + rent.min + '-' + rent.max + ' 元/月（示例）';
+    const rentText = rent.missing
+      ? '暂无租金数据'
+      : '租金参考 ' + rentDisplay(rent) + '（示例）';
     return commuteText + '；' + lifeText + '；' + rentText + '。';
   }
 
@@ -251,6 +270,12 @@
   function numText(value) {
     const rounded = round1(toFiniteNumber(value, 0));
     return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  }
+
+  /** 租金区间展示文案；缺失租金时返回明确提示，避免把 null/0 当成真实区间。 */
+  function rentDisplay(rent) {
+    if (!rent || rent.missing) return '暂无租金数据';
+    return rent.min + '–' + rent.max + ' 元/月';
   }
 
   /**
@@ -290,7 +315,7 @@
 
     /* ---------- 为什么推荐 ---------- */
     const rankClause = total > 1
-      ? '在 ' + total + ' 个候选片区里排第 ' + rank + ' 位'
+      ? '在 ' + total + ' 个候选片区里综合分第 ' + rank + ' 位'
       : '是当前条件下的推荐结果';
 
     let why = '按你给通勤 ' + pct.commute + '%、生活便利 ' + pct.convenience +
@@ -355,8 +380,8 @@
         numText(result.overBy * 2) + ' 分钟，综合分也因此被降权并封顶。');
     }
     if (rent.score < 45) {
-      weaknesses.push('租金参考 ' + rent.min + '–' + rent.max +
-        ' 元/月（示例口径），在候选片区里偏贵，预算紧的话要先算清房租占实习工资的比例。');
+      weaknesses.push('租金参考 ' + rentDisplay(rent) +
+        '（示例口径），在候选片区里偏贵，预算紧的话要先算清房租占实习工资的比例。');
     }
     if (!c.overLimit && c.transfers >= 1) {
       weaknesses.push('需要换乘 ' + c.transfers + ' 次，赶时间或遇到恶劣天气时，通勤的不确定性会比直达高。');
@@ -387,7 +412,7 @@
     } else if (c.minutes <= c.limit * 0.6 && conv.score >= 70) {
       balance = '通勤只占上限的 ' + share + '%，生活便利分还有 ' + numText(conv.score) +
         '，属于“两头都不亏”的组合：上下班不折腾，下班后吃饭买菜也方便。真正的代价更多体现在租金上（参考 ' +
-        rent.min + '–' + rent.max + ' 元/月，示例），适合愿意为时间和便利多付一点房租的人。';
+        rentDisplay(rent) + '，示例），适合愿意为时间和便利多付一点房租的人。';
     } else if (c.minutes <= c.limit * 0.6 && conv.score < 65) {
       balance = '它更像用生活便利换通勤时间：通勤约 ' + numText(c.minutes) + ' 分钟确实省心，但生活便利分只有 ' +
         numText(conv.score) + '，周边配套一般。适合白天大部分时间在公司解决吃饭和生活需求、晚上回去只求离得近的人；如果你在意下班后的烟火气，要把它和便利分更高的片区放在一起对比。';
@@ -397,18 +422,22 @@
         '，是用每天多一点通勤换更成熟的生活配套。适合把“下班后的生活质量”和“通勤”放在同一档权重的人；如果以后换工作或加班变多，通勤压力会先暴露出来。';
     } else if (rent.score >= 75 && pct.rent >= 30) {
       balance = '它的核心交换是“用通勤换租金”：通勤 ' + numText(c.minutes) + ' 分钟在上限内，租金友好分 ' +
-        numText(rent.score) + ' 说明参考区间（' + rent.min + '–' + rent.max +
-        ' 元/月，示例）在候选里偏低，生活便利 ' + numText(conv.score) +
+        numText(rent.score) + ' 说明参考区间（' + rentDisplay(rent) +
+        '，示例）在候选里偏低，生活便利 ' + numText(conv.score) +
         ' 分属于够用水平。适合预算优先、能接受通勤时间稍长一点的实习生。';
     } else {
       balance = '三项没有明显偏科：通勤 ' + numText(c.minutes) + ' 分钟在上限内，生活便利 ' +
-        numText(conv.score) + ' 分，租金参考 ' + rent.min + '–' + rent.max +
-        ' 元/月（示例）。这种组合不靠单项突出取胜，好处是以后权重怎么调、排名都不容易大起大落，适合还没想清楚自己更在意什么的同学先放进候选清单。';
+        numText(conv.score) + ' 分，租金参考 ' + rentDisplay(rent) +
+        '（示例）。这种组合不靠单项突出取胜，好处是以后权重怎么调、排名都不容易大起大落，适合还没想清楚自己更在意什么的同学先放进候选清单。';
     }
 
     const headline = c.overLimit
-      ? name + ' 综合分排第 ' + rank + '，但通勤已超出上限，更适合当备选而不是直接定下来。'
-      : name + ' 综合分 ' + numText(score) + '，在当前偏好下排第 ' + rank + '。下面把它的推荐理由、适住人群、短板和取舍讲清楚。';
+      ? name + ' 综合分第 ' + rank + '，但通勤已超出上限，更适合当备选而不是直接定下来。'
+      : name + ' 综合分 ' + numText(score) + '，在当前偏好下综合分第 ' + rank + '。下面把它的推荐理由、适住人群、短板和取舍讲清楚。';
+
+    const caveat = (ctx.mode === 'amap')
+      ? '说明：以上解读由当前权重与指标按规则自动生成。实时模式下通勤与 POI 数据来自高德（POI 为周边数量按未校准阈值映射），租金区间仍为示例、片区坐标为内置近似种子，仅作看房前的筛选参考，不构成真实行情或通勤承诺。'
+      : '说明：以上解读由当前权重与指标按规则自动生成，租金区间与 POI 密度分为示例口径，仅作看房前的筛选参考，不构成真实行情或通勤承诺。';
 
     return {
       id: result.id || '',
@@ -422,7 +451,7 @@
         { key: 'weakness', title: '短板是什么', text: weaknessText },
         { key: 'balance', title: '通勤与生活如何平衡', text: balance }
       ],
-      caveat: '说明：以上解读由当前权重与指标按规则自动生成，租金区间与 POI 密度分为示例口径，仅作看房前的筛选参考，不构成真实行情或通勤承诺。'
+      caveat: caveat
     };
   }
 
@@ -518,7 +547,7 @@
    * 返回新数组与操作结果，不修改入参。
    */
   function toggleCompare(ids, id, max) {
-    const limit = Math.max(1, toFiniteNumber(max, 3));
+    const limit = Math.max(1, Math.round(toFiniteNumber(max, 3)));
     const current = Array.isArray(ids) ? ids.slice() : [];
     const index = current.indexOf(id);
 

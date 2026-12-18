@@ -21,7 +21,8 @@
   const DEFAULT_DESTINATION = (Adapter && Adapter.DEFAULT_DESTINATION_NAME) || '西安邮电大学长安校区';
 
   const SAMPLE_BANNER = '示例数据模式：当前未配置高德 Key。页面中的通勤时间、换乘、步行、POI 密度分与租金区间均为内置演示数值，不代表真实高德结果或真实租金。';
-  const LIVE_BANNER = '高德实时模式：已从 config.js 读取到 Key。通勤与 POI 将调用高德 Web 服务；候选片区仍以内置 8 个西安片区为种子，租金区间仍为示例数据。';
+  const LIVE_BANNER_SESSION = '高德实时模式：已读取到本浏览器会话临时填入的 Key（只存当前会话，关标签页即清除，不进仓库）。通勤与 POI 将调用高德 Web 服务；候选片区仍以内置 8 个西安片区为种子，租金区间仍为示例数据。';
+  const LIVE_BANNER_CONFIG = '高德实时模式：已读取到 config.js 中的 Key（仅本地使用，请勿把真实 Key 写入被跟踪的 config.js 提交）。通勤与 POI 将调用高德 Web 服务；候选片区仍以内置 8 个西安片区为种子，租金区间仍为示例数据。';
 
   const state = {
     destination: DEFAULT_DESTINATION,
@@ -69,6 +70,12 @@
     return Adapter.getMode();
   }
 
+  function subwayMetersText(item) {
+    const meters = item.commute.subwayMeters;
+    const estimated = Boolean(item.area && item.area.subwayEstimated);
+    return meters + ' 米' + (estimated ? '（估算）' : '');
+  }
+
   /* ------------------------------------------------------------------ */
   /* 模式与提示                                                          */
   /* ------------------------------------------------------------------ */
@@ -78,7 +85,10 @@
     refs.modeBadge.textContent = mode.label;
     refs.modeBadge.classList.toggle('mode-sample', !mode.hasKey);
     refs.modeBadge.classList.toggle('mode-live', mode.hasKey);
-    refs.modeBanner.textContent = mode.hasKey ? LIVE_BANNER : SAMPLE_BANNER;
+    const keySource = Adapter.getKeySource ? Adapter.getKeySource() : 'config';
+    refs.modeBanner.textContent = mode.hasKey
+      ? (keySource === 'session' ? LIVE_BANNER_SESSION : LIVE_BANNER_CONFIG)
+      : SAMPLE_BANNER;
     refs.modeBanner.classList.toggle('banner-sample', !mode.hasKey);
     refs.modeBanner.classList.toggle('banner-live', mode.hasKey);
 
@@ -133,7 +143,7 @@
             areaId: seed.id,
             origin: seed.location,
             destination: destination.location,
-            city: destination.city,
+            city: seed.city,
             cityd: destination.city
           }),
           Adapter.poiAround({
@@ -150,6 +160,7 @@
           transfers: transit.transfers,
           walkMeters: transit.walkMeters,
           subwayMeters: transit.subwayMeters,
+          subwayEstimated: transit.subwayEstimated,
           poi: poi.density,
           dataSource: isSample ? 'sample' : 'amap'
         });
@@ -362,6 +373,10 @@
     const poi = conv.parts;
     const pct = Scoring.weightPercentages(item.weights);
     const inCompare = state.compareIds.indexOf(item.id) >= 0;
+    const mode = getMode();
+    const poiLabel = mode.hasKey
+      ? '生活 POI 密度分（高德数量映射，阈值未校准）'
+      : '生活 POI 密度分（示例）';
 
     const tags = [];
     if (item.overLimit) {
@@ -403,10 +418,10 @@
         '<div><dt>公交通勤</dt><dd>' + c.minutes + ' 分钟</dd></div>' +
         '<div><dt>换乘次数</dt><dd>' + c.transfers + ' 次</dd></div>' +
         '<div><dt>步行距离</dt><dd>' + c.walkMeters + ' 米</dd></div>' +
-        '<div><dt>地铁站距离</dt><dd>' + c.subwayMeters + ' 米</dd></div>' +
+        '<div><dt>地铁站距离</dt><dd>' + subwayMetersText(item) + '</dd></div>' +
         '<div><dt>生活便利分</dt><dd>' + fmtScore(conv.score) + ' 分</dd></div>' +
         '<div><dt>租金参考</dt><dd>' + rent.min + '–' + rent.max + ' 元/月 <span class="tag tag-sample">示例</span></dd></div>' +
-        '<div class="detail-grid-wide"><dt>生活 POI 密度分（示例）</dt><dd>餐饮 ' + poi.food +
+        '<div class="detail-grid-wide"><dt>' + poiLabel + '</dt><dd>餐饮 ' + poi.food +
           ' · 超市 ' + poi.market + ' · 医院 ' + poi.hospital + ' · 公园 ' + poi.park + '</dd></div>' +
       '</dl>' +
       '<div class="formula-box">' +
@@ -466,7 +481,7 @@
       ['公交通勤', function (item) { return item.commute.minutes + ' 分钟'; }],
       ['换乘次数', function (item) { return item.commute.transfers + ' 次'; }],
       ['步行距离', function (item) { return item.commute.walkMeters + ' 米'; }],
-      ['地铁站距离', function (item) { return item.commute.subwayMeters + ' 米'; }],
+      ['地铁站距离', function (item) { return subwayMetersText(item); }],
       ['生活便利分', function (item) { return fmtScore(item.convenience.score) + ' 分'; }],
       ['租金参考', function (item) {
         return item.rent.min + '–' + item.rent.max + ' 元/月<br><span class="tag tag-sample">示例</span>';
@@ -682,7 +697,16 @@
       refs.recommendContent.innerHTML = '<div class="empty-state">当前条件下没有候选片区，暂无推荐解读。</div>';
       return;
     }
-    const rec = Scoring.buildRecommendation(top, { total: state.evaluated.length, rank: 1 });
+    // 名次按综合分独立计算，不依赖当前列表的排序方式，也不硬编码为 1
+    const scoreRank = state.evaluated.slice().sort(function (a, b) {
+      return b.score - a.score || a.commute.minutes - b.commute.minutes ||
+        a.name.localeCompare(b.name, 'zh-Hans-CN');
+    }).findIndex(function (item) { return item.id === top.id; }) + 1;
+    const rec = Scoring.buildRecommendation(top, {
+      total: state.evaluated.length,
+      rank: scoreRank,
+      mode: getMode().mode
+    });
     if (!rec) {
       refs.recommendContent.innerHTML = '<div class="empty-state">暂无推荐解读。</div>';
       return;
@@ -858,6 +882,31 @@
       loadData();
     });
 
+    if (refs.sessionKeyBtn) {
+      if (Adapter.hasSessionKey && Adapter.hasSessionKey()) {
+        refs.sessionKeyClearBtn.hidden = false;
+        refs.sessionKeyHint.textContent = '当前已启用实时模式（Key 只在本会话）。';
+      }
+      refs.sessionKeyBtn.addEventListener('click', function () {
+        var value = refs.sessionKeyInput.value.trim();
+        if (!value) {
+          refs.sessionKeyHint.textContent = '先粘贴你的高德「Web 服务」Key。';
+          refs.sessionKeyInput.focus();
+          return;
+        }
+        if (Adapter.setSessionKey(value)) {
+          refs.sessionKeyInput.value = '';
+          window.location.reload();
+        } else {
+          refs.sessionKeyHint.textContent = '当前浏览器不允许会话存储，换个浏览器或用本地 config.js 方式。';
+        }
+      });
+      refs.sessionKeyClearBtn.addEventListener('click', function () {
+        Adapter.clearSessionKey();
+        window.location.reload();
+      });
+    }
+
     refs.sortGroup.addEventListener('click', function (event) {
       const btn = event.target.closest('[data-sort]');
       if (!btn) return;
@@ -947,6 +996,10 @@
       weightRentPct: $('weightRentPct'),
       weightHint: $('weightHint'),
       resetBtn: $('resetBtn'),
+      sessionKeyInput: $('sessionKeyInput'),
+      sessionKeyBtn: $('sessionKeyBtn'),
+      sessionKeyClearBtn: $('sessionKeyClearBtn'),
+      sessionKeyHint: $('sessionKeyHint'),
       controlDataNote: $('controlDataNote'),
       sortGroup: $('sortGroup'),
       destinationSummary: $('destinationSummary'),

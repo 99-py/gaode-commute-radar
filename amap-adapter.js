@@ -6,11 +6,11 @@
  *   - poiAround({ location, radius })  -> 周边 POI   /v3/place/around
  *   - transitRoute({ origin, destination, city }) -> 公交路径规划 /v3/direction/transit/integrated
  *
- * 运行模式由 config.js 中的 window.RADAR_CONFIG.amapKey 决定：
+ * 运行模式由 Key 决定（sessionStorage 优先，config.js 兜底）：
  *   - Key 为空（默认）：返回内置示例数据，绝不发起网络请求；
  *   - Key 非空：调用真实高德 Web 服务，并把结果整理成与示例模式一致的结构。
  *
- * 说明：Key 只从 config 读取，本文件不包含、不打印任何真实 Key。
+ * 说明：Key 只从页面会话（sessionStorage）或 config 读取，本文件不包含、不打印任何真实 Key。
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -44,6 +44,7 @@
     {
       id: 'changandaxuecheng',
       name: '长安大学城',
+      city: '西安',
       location: { lng: 108.833, lat: 34.166 },
       bearing: 70,
       distanceLevel: 1,
@@ -58,6 +59,7 @@
     {
       id: 'guodu',
       name: '郭杜',
+      city: '西安',
       location: { lng: 108.866, lat: 34.160 },
       bearing: 100,
       distanceLevel: 2,
@@ -72,6 +74,7 @@
     {
       id: 'weiqu',
       name: '韦曲',
+      city: '西安',
       location: { lng: 108.942, lat: 34.153 },
       bearing: 97,
       distanceLevel: 3,
@@ -86,6 +89,7 @@
     {
       id: 'hangtiancheng',
       name: '航天城',
+      city: '西安',
       location: { lng: 108.965, lat: 34.176 },
       bearing: 84,
       distanceLevel: 3,
@@ -100,6 +104,7 @@
     {
       id: 'dianzicheng',
       name: '电子城',
+      city: '西安',
       location: { lng: 108.928, lat: 34.205 },
       bearing: 64,
       distanceLevel: 3,
@@ -114,6 +119,7 @@
     {
       id: 'xiaozhai',
       name: '小寨',
+      city: '西安',
       location: { lng: 108.945, lat: 34.232 },
       bearing: 55,
       distanceLevel: 4,
@@ -128,6 +134,7 @@
     {
       id: 'dayanta',
       name: '大雁塔',
+      city: '西安',
       location: { lng: 108.965, lat: 34.220 },
       bearing: 64,
       distanceLevel: 4,
@@ -142,6 +149,7 @@
     {
       id: 'qujiang',
       name: '曲江',
+      city: '西安',
       location: { lng: 108.990, lat: 34.205 },
       bearing: 73,
       distanceLevel: 5,
@@ -178,15 +186,53 @@
     return typeof value === 'string' ? value.trim() : '';
   }
 
-  /** 只从 config 读取配置；Key 默认空字符串 */
+  var SESSION_KEY_NAME = 'gaode-commute-radar:amap-key';
+
+  /** 录屏/本地演示时临时填入的 Key 只存 sessionStorage，关标签页即消失，永不进仓库。 */
+  function getSessionKey() {
+    try {
+      if (root && root.sessionStorage) {
+        return normalizeText(root.sessionStorage.getItem(SESSION_KEY_NAME));
+      }
+    } catch (error) { /* file:// 等场景可能禁用 storage，静默回退到 config */ }
+    return '';
+  }
+
+  function setSessionKey(key) {
+    var value = normalizeText(key);
+    if (!value) return false;
+    try {
+      root.sessionStorage.setItem(SESSION_KEY_NAME, value);
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function clearSessionKey() {
+    try {
+      if (root && root.sessionStorage) root.sessionStorage.removeItem(SESSION_KEY_NAME);
+    } catch (error) { /* 忽略 */ }
+  }
+
+  /** Key 优先取 sessionStorage 临时填入，其次 config.js；默认空 = 示例模式 */
   function getConfig() {
     const cfg = (root && root.RADAR_CONFIG && typeof root.RADAR_CONFIG === 'object')
       ? root.RADAR_CONFIG
       : {};
     return {
-      amapKey: normalizeText(cfg.amapKey),
+      amapKey: getSessionKey() || normalizeText(cfg.amapKey),
       city: normalizeText(cfg.city) || DEFAULT_CITY
     };
+  }
+
+  /** Key 来源：session（页面会话临时填入，优先）| config（config.js 兜底）| none（无 Key） */
+  function getKeySource() {
+    if (getSessionKey().length > 0) return 'session';
+    const cfg = (root && root.RADAR_CONFIG && typeof root.RADAR_CONFIG === 'object')
+      ? root.RADAR_CONFIG
+      : {};
+    return normalizeText(cfg.amapKey).length > 0 ? 'config' : 'none';
   }
 
   function getMode() {
@@ -217,8 +263,12 @@
   function toLocationString(location) {
     if (typeof location === 'string') {
       const parts = location.split(',');
-      if (parts.length === 2 && parts.every(function (part) { return part.trim() !== ''; })) {
-        return parts[0].trim() + ',' + parts[1].trim();
+      if (parts.length === 2) {
+        const lng = Number(parts[0].trim());
+        const lat = Number(parts[1].trim());
+        if (Number.isFinite(lng) && Number.isFinite(lat)) {
+          return lng + ',' + lat;
+        }
       }
       throw new Error('坐标格式应为 "lng,lat" 或 { lng, lat }');
     }
@@ -378,23 +428,42 @@
     };
   }
 
+  /**
+   * 查询片区周边 3 公里内最近地铁站。
+   * 返回 { meters, estimated, reason }：查到时 estimated=false；
+   * 无站、距离字段缺失或请求失败时按 3000 米估算（estimated=true），绝不静默回退。
+   */
   async function nearestSubwayMeters(location) {
-    const data = await amapRequest('/v3/place/around', {
-      location: toLocationString(location),
-      radius: 3000,
-      types: '150500',
-      offset: 1,
-      page: 1,
-      sortrule: 'distance'
-    });
-    const pois = Array.isArray(data.pois) ? data.pois : [];
-    if (!pois.length) {
-      return 3000;
+    try {
+      const data = await amapRequest('/v3/place/around', {
+        location: toLocationString(location),
+        radius: 3000,
+        types: '150500',
+        offset: 1,
+        page: 1,
+        sortrule: 'distance'
+      });
+      const pois = Array.isArray(data.pois) ? data.pois : [];
+      if (!pois.length) {
+        return { meters: 3000, estimated: true, reason: 'no-station' };
+      }
+      const distance = Number(pois[0].distance);
+      if (!Number.isFinite(distance)) {
+        return { meters: 3000, estimated: true, reason: 'invalid-distance' };
+      }
+      return { meters: Math.round(distance), estimated: false, reason: 'found' };
+    } catch (error) {
+      return { meters: 3000, estimated: true, reason: 'error' };
     }
-    const distance = Number(pois[0].distance);
-    return Number.isFinite(distance) ? Math.round(distance) : 3000;
   }
 
+  /**
+   * 从公交路径规划结果中挑选耗时最短且有效的方案。
+   * - duration 取 transit 顶层 duration（秒），缺失/为空时回退 transit.cost.duration；
+   * - walking 取 transit 顶层 walking_distance（米），缺失/为空时回退 transit.cost.walking_distance，
+   *   仍无则累加各步行段 seg.walking.distance；
+   * - 耗时 <=0 或无法解析的方案直接跳过；全部无效时返回 null（由上层抛错）。
+   */
   function parseTransit(data) {
     const transits = (data && data.route && Array.isArray(data.route.transits)) ? data.route.transits : [];
     if (!transits.length) {
@@ -403,16 +472,25 @@
 
     let best = null;
     transits.forEach(function (transit) {
+      if (!transit || typeof transit !== 'object') return;
+
       // 2026-12-18 真实接口联调确认的字段结构：
-      // duration / walking_distance 在 transit 顶层（秒 / 米），cost 是票价数字；
-      // 乘车段在 seg.bus.buslines，seg.railway 恒存在但无 name/id 时为空壳。
-      const durationSeconds = Math.max(0, Number(transit.duration) || 0);
+      // duration / walking_distance 在 transit 顶层（秒 / 米），旧版可能在 cost 内；
+      // cost 本身是票价数字（非耗时），乘车段在 seg.bus.buslines，seg.railway 无 name/id 时为空壳。
+      const durationSeconds = Number(transit.duration ?? (transit.cost && transit.cost.duration));
+      if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+        return; // 耗时 <=0 或无法解析：跳过该方案
+      }
+
       const segments = Array.isArray(transit.segments) ? transit.segments : [];
 
-      let walkMeters = Math.max(0, Number(transit.walking_distance) || 0);
+      let walkMeters = Number(transit.walking_distance ?? (transit.cost && transit.cost.walking_distance));
+      if (!Number.isFinite(walkMeters) || walkMeters < 0) {
+        walkMeters = 0;
+      }
       if (!walkMeters) {
         segments.forEach(function (seg) {
-          if (seg && seg.walking && seg.walking.distance) {
+          if (seg && seg.walking && Number.isFinite(Number(seg.walking.distance))) {
             walkMeters += Number(seg.walking.distance) || 0;
           }
         });
@@ -426,11 +504,9 @@
         if (seg.railway && (seg.railway.name || seg.railway.id)) rideSegments += 1;
       });
 
-      const transfers = Math.max(0, rideSegments - 1);
-
       const candidate = {
         durationSeconds: durationSeconds,
-        transfers: Math.max(0, Math.round(transfers)),
+        transfers: Math.max(0, Math.round(rideSegments - 1)),
         walkMeters: Math.round(walkMeters)
       };
       if (!best || candidate.durationSeconds < best.durationSeconds) {
@@ -443,7 +519,7 @@
   /**
    * 公交路径规划（取耗时最短方案）。
    * 真实接口：GET /v3/direction/transit/integrated?origin=...&destination=...&city=...&cityd=...
-   * 返回统一结构：{ durationMinutes, transfers, walkMeters, subwayMeters, isSample, note }
+   * 返回统一结构：{ durationMinutes, transfers, walkMeters, subwayMeters, subwayEstimated, isSample, note }
    * 示例模式直接返回内置示例数值，不发请求。
    */
   async function transitRoute(params) {
@@ -458,6 +534,7 @@
         transfers: area.transfers,
         walkMeters: area.walkMeters,
         subwayMeters: area.subwayMeters,
+        subwayEstimated: false,
         note: '示例通勤数据，非真实路径规划'
       };
     }
@@ -465,6 +542,7 @@
     const config = getConfig();
     const origin = toLocationString(input.origin);
     const destination = toLocationString(input.destination);
+    // 跨城市：city 传片区所在城市（种子城市），cityd 传目的地城市
     const city = normalizeText(input.city) || config.city;
     const cityd = normalizeText(input.cityd) || city;
 
@@ -476,27 +554,32 @@
       strategy: 0,
       nightflag: 0
     });
-    const subwayPromise = nearestSubwayMeters(input.origin).catch(function () {
-      return null;
-    });
+    const subwayPromise = nearestSubwayMeters(input.origin);
 
     const results = await Promise.all([routePromise, subwayPromise]);
     const routeData = results[0];
-    const subwayMeters = results[1];
+    const subwayResult = results[1];
 
     const best = parseTransit(routeData);
     if (!best) {
-      throw new Error('高德未返回可用的公交通勤方案');
+      throw new Error('高德未返回可用的公交通勤方案（无有效耗时方案）');
     }
+
+    const subwayMeters = subwayResult.meters;
+    const subwayEstimated = Boolean(subwayResult.estimated);
+    const note = subwayEstimated
+      ? '高德公交路径规划结果（取耗时最短方案；周边 3 公里内未查到地铁站或查询失败，地铁站距离按 3000 米估算）'
+      : '高德公交路径规划结果（取耗时最短方案；地铁站距离为周边 3 公里内最近地铁站）';
 
     return {
       isSample: false,
-      durationMinutes: Math.max(1, Math.round(best.durationSeconds / 60)),
+      durationMinutes: Math.round(best.durationSeconds / 60),
       transfers: best.transfers,
       walkMeters: best.walkMeters,
-      subwayMeters: subwayMeters === null ? 3000 : subwayMeters,
+      subwayMeters: subwayMeters,
+      subwayEstimated: subwayEstimated,
       rawDurationSeconds: best.durationSeconds,
-      note: '高德公交路径规划结果（取耗时最短方案；地铁站距离为周边 3 公里内最近地铁站）'
+      note: note
     };
   }
 
@@ -506,9 +589,14 @@
     DEFAULT_DESTINATION_ADDRESS: SAMPLE_DESTINATION.address,
     POI_CATEGORIES: POI_CATEGORIES,
     getConfig: getConfig,
+    getKeySource: getKeySource,
+    setSessionKey: setSessionKey,
+    clearSessionKey: clearSessionKey,
+    hasSessionKey: function () { return getSessionKey().length > 0; },
     getMode: getMode,
     isSampleMode: isSampleMode,
     getCandidateAreas: getCandidateAreas,
+    parseTransit: parseTransit,
     geocode: geocode,
     poiAround: poiAround,
     transitRoute: transitRoute

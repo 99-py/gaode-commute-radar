@@ -8,6 +8,11 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <noscript>
+    <div style="padding:16px;background:#fff3cd;border-bottom:2px solid #b86e00;color:#5c3a00;font-size:15px;text-align:center;">
+      本应用需要启用 JavaScript 才能运行。请在你的浏览器设置中启用 JavaScript 后重新打开页面。
+    </div>
+  </noscript>
   <header class="site-header">
     <div class="header-inner">
       <div class="brand">
@@ -102,6 +107,18 @@
 
         <button type="button" id="resetBtn" class="btn btn-ghost btn-block">恢复默认设置</button>
 
+        <details class="key-box" id="keyBox">
+          <summary>用自己的高德 Key 切真实数据（录屏 / 本地演示）</summary>
+          <p class="field-hint">公开链接默认示例模式。把你的「Web 服务」Key 填在这里即可切高德实时模式：只存当前浏览器会话，关标签页自动清除，不上传、不进仓库。录屏时输入框是密码遮罩，不会拍到明文。</p>
+          <div class="input-row">
+            <input id="sessionKeyInput" type="password" autocomplete="off" spellcheck="false"
+                   placeholder="粘贴高德 Web 服务 Key" aria-label="高德 Web 服务 Key">
+            <button type="button" id="sessionKeyBtn" class="btn btn-secondary">启用实时</button>
+          </div>
+          <button type="button" id="sessionKeyClearBtn" class="link-btn" hidden>清除已填 Key，回到示例模式</button>
+          <p id="sessionKeyHint" class="field-hint" role="status"></p>
+        </details>
+
         <div class="control-note">
           <strong>当前数据口径</strong>
           <p id="controlDataNote">示例数据模式：通勤、换乘、步行、POI 密度分、租金区间全部为内置演示数值。</p>
@@ -177,7 +194,7 @@
   </div>
 
   <footer class="site-footer">
-    <p>实习/租房通勤雷达 · 2026 高德空间智能开发者大赛「探图者计划」演示骨架</p>
+    <p>实习/租房通勤雷达 · 2026 高德空间智能开发者大赛「探图者计划」可演示作品</p>
     <p>纯静态实现，无外部 CDN，可断网打开；示例数据 ≠ 真实高德数据，租金区间与示意地图相对位置在任何模式下均为示例。</p>
   </footer>
 

@@ -1,10 +1,10 @@
 'use strict';
 
 /**
- * 评分逻辑与适配层示例模式测试
+ * 评分逻辑、适配层（示例模式 + mock 实时模式）与地图模型测试
  *
  * 运行方式：node scoring.test.js
- * 仅使用 Node 内置模块，不需要安装依赖、不需要联网。
+ * 仅使用 Node 内置模块，不需要安装依赖、不需要联网（实时模式用 mock fetch，不发真实请求）。
  */
 
 const assert = require('node:assert/strict');
@@ -318,6 +318,24 @@ test('租金友好分：越低越高，区间写反会自动纠正，超出映�
   approx(reversed.mid, 1750);
 });
 
+test('租金友好分：缺失租金数据给中性 50 分，不给满分', function () {
+  const missing = Scoring.evaluateRent(undefined, undefined);
+  assert.equal(missing.missing, true);
+  assert.equal(missing.score, 50);
+
+  const partial = Scoring.evaluateRent(1000, undefined);
+  assert.equal(partial.missing, true);
+  assert.equal(partial.score, 50);
+
+  const nan = Scoring.evaluateRent(NaN, NaN);
+  assert.equal(nan.missing, true);
+  assert.equal(nan.score, 50);
+
+  const present = Scoring.evaluateRent(800, 1100);
+  assert.equal(present.missing, false);
+  assert.ok(present.score > 50, '有真实租金时仍按区间映射，不应被当成缺失');
+});
+
 /* ------------------------- 排序与对比 ------------------------- */
 
 test('排序不修改入参；按通勤/便利排序与字段一致；rank 连续', function () {
@@ -374,6 +392,12 @@ test('对比列表最多 3 个：满员拒绝新增，移除后可再添加，�
   assert.deepEqual(original, ['a', 'b', 'c', 'd']);
 });
 
+test('对比列表 max 取整：小数上限按四舍五入处理', function () {
+  assert.equal(Scoring.toggleCompare([], 'a', 3.4).max, 3);
+  assert.equal(Scoring.toggleCompare([], 'a', 3.6).max, 4);
+  assert.equal(Scoring.toggleCompare([], 'a', 0).max, 1);
+});
+
 /* ------------------------- 适配层示例模式 ------------------------- */
 
 function withConfig(config, fn) {
@@ -397,6 +421,65 @@ function withConfig(config, fn) {
   };
 }
 
+/** 用 mock fetch 包裹测试，结束后恢复原状。mock 返回 { ok, status, json } 即可。 */
+function withFetch(fetchImpl, fn) {
+  return async function () {
+    const hadFetch = Object.prototype.hasOwnProperty.call(globalThis, 'fetch');
+    const previous = globalThis.fetch;
+    try {
+      globalThis.fetch = fetchImpl;
+      await fn();
+    } finally {
+      if (hadFetch) {
+        globalThis.fetch = previous;
+      } else {
+        delete globalThis.fetch;
+      }
+    }
+  };
+}
+
+/** 用 mock sessionStorage 包裹测试，结束后恢复原状。传 undefined 表示删除。 */
+function withSessionStorage(storage, fn) {
+  return async function () {
+    const hadStorage = Object.prototype.hasOwnProperty.call(globalThis, 'sessionStorage');
+    const previous = globalThis.sessionStorage;
+    try {
+      if (storage === undefined) {
+        delete globalThis.sessionStorage;
+      } else {
+        globalThis.sessionStorage = storage;
+      }
+      await fn();
+    } finally {
+      if (hadStorage) {
+        globalThis.sessionStorage = previous;
+      } else {
+        delete globalThis.sessionStorage;
+      }
+    }
+  };
+}
+
+function jsonResponse(data, status) {
+  return {
+    ok: status === undefined || status === 200,
+    status: status === undefined ? 200 : status,
+    json: async function () { return data; }
+  };
+}
+
+function createStorage() {
+  const store = {};
+  return {
+    getItem: function (key) {
+      return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null;
+    },
+    setItem: function (key, value) { store[key] = String(value); },
+    removeItem: function (key) { delete store[key]; }
+  };
+}
+
 test('适配层模式判断：未配置或 Key 为空白时自动进入示例数据模式', withConfig(undefined, async function () {
   assert.equal(Adapter.getMode().mode, 'sample');
   assert.equal(Adapter.getMode().hasKey, false);
@@ -410,7 +493,7 @@ test('适配层模式判断：未配置或 Key 为空白时自动进入示例数
   globalThis.RADAR_CONFIG = { amapKey: 'test-key-not-a-real-secret', city: '西安' };
   assert.equal(Adapter.getMode().mode, 'amap');
   assert.equal(Adapter.isSampleMode(), false);
-  assert.equal(Adapter.getConfig().amapKey, 'test-key-not-a-real-secret', 'Key 应只从 config 读取');
+  assert.equal(Adapter.getConfig().amapKey, 'test-key-not-a-real-secret', '无会话 Key 时 Key 应来自 config');
 }));
 
 test('适配层示例模式：固化 8 个西安真实片区名，三个接口均可返回示例数据', withConfig(undefined, async function () {
@@ -689,6 +772,185 @@ test('榜首推荐解读：权重变化会改变主导维度与适住人群文�
   assert.notEqual(suitableB, suitableC);
   assert.notEqual(suitableA, suitableC);
 });
+
+/* ------------------------- 适配层：mock 实时模式（不真实联网） ------------------------- */
+
+test('适配层 parseTransit：顶层 duration/walking_distance 解析、cost 回退与最快方案选择', function () {
+  const data = {
+    route: {
+      transits: [
+        { duration: 2400, walking_distance: 500, segments: [] },
+        { cost: { duration: 1200, walking_distance: 300 }, segments: [] },
+        { duration: 3600, walking_distance: 700, segments: [] },
+        { duration: 0, walking_distance: 100, segments: [] },
+        { duration: 'not-a-number', walking_distance: 100, segments: [] }
+      ]
+    }
+  };
+  const best = Adapter.parseTransit(data);
+  assert.ok(best, '应返回有效方案');
+  assert.equal(best.durationSeconds, 1200, '应选耗时最短（兼容 cost.duration）方案');
+  assert.equal(best.walkMeters, 300, '应取 cost.walking_distance');
+  assert.equal(best.transfers, 0);
+});
+
+test('适配层 parseTransit：乘车段推导换乘，顶层无步行时累加步行段', function () {
+  const data = {
+    route: {
+      transits: [
+        {
+          duration: 1800,
+          segments: [
+            { walking: { distance: 200 } },
+            { bus: { buslines: [{ name: '1路' }] } },
+            { railway: { name: '地铁2号线' } }
+          ]
+        }
+      ]
+    }
+  };
+  const best = Adapter.parseTransit(data);
+  assert.ok(best);
+  assert.equal(best.transfers, 1, '两个乘车段应推导为 1 次换乘');
+  assert.equal(best.walkMeters, 200, '顶层无 walking_distance 时应累加步行段');
+});
+
+test('适配层 parseTransit：耗时 <=0 或无法解析的方案全部无效时返回 null', function () {
+  assert.equal(Adapter.parseTransit(null), null);
+  assert.equal(Adapter.parseTransit({}), null);
+  assert.equal(Adapter.parseTransit({ route: { transits: [] } }), null);
+  assert.equal(Adapter.parseTransit({ route: { transits: [{ duration: 0 }, { cost: {} }, { duration: -5 }] } }), null);
+});
+
+test('适配层实时模式：transitRoute 无有效方案时抛错，不输出 1 分钟假数据',
+  withConfig({ amapKey: 'test-key', city: '西安' },
+    withFetch(function (url) {
+      if (url.indexOf('/v3/direction/transit/integrated') >= 0) {
+        return jsonResponse({ status: '1', route: { transits: [{ duration: 0, walking_distance: 0 }] } });
+      }
+      return jsonResponse({ status: '1', count: '0', pois: [] });
+    }, async function () {
+      await assert.rejects(
+        Adapter.transitRoute({
+          origin: { lng: 108.9, lat: 34.2 },
+          destination: { lng: 108.83, lat: 34.165 },
+          city: '西安',
+          cityd: '西安'
+        }),
+        /公交通勤方案/,
+        '全部方案无效时应抛错而不是返回 1 分钟'
+      );
+    })));
+
+test('适配层实时模式：geocode 解析高德返回',
+  withConfig({ amapKey: 'test-key', city: '西安' },
+    withFetch(function () {
+      return jsonResponse({
+        status: '1',
+        geocodes: [{
+          formatted_address: '陕西省西安市长安区西长安街618号',
+          location: '108.897036,34.150001',
+          city: '西安市',
+          adcode: '610116',
+          province: '陕西省'
+        }]
+      });
+    }, async function () {
+      const result = await Adapter.geocode('西安邮电大学长安校区');
+      assert.equal(result.isSample, false);
+      assert.equal(result.name, '陕西省西安市长安区西长安街618号');
+      approx(result.location.lng, 108.897036, 1e-6);
+      approx(result.location.lat, 34.150001, 1e-6);
+      assert.equal(result.city, '西安市');
+    })));
+
+test('适配层实时模式：poiAround 按高德 count 映射密度分',
+  withConfig({ amapKey: 'test-key', city: '西安' },
+    withFetch(function (url) {
+      let count = 0;
+      if (url.indexOf('types=050000') >= 0) count = 60;   // 餐饮 fullCount 120 → 50
+      else if (url.indexOf('types=060400') >= 0) count = 25; // 超市 fullCount 25 → 100
+      else if (url.indexOf('types=090100') >= 0) count = 4;  // 医院 fullCount 8 → 50
+      else if (url.indexOf('types=110100') >= 0) count = 0;  // 公园 fullCount 5 → 0
+      return jsonResponse({ status: '1', count: String(count), pois: [] });
+    }, async function () {
+      const result = await Adapter.poiAround({ location: { lng: 108.9, lat: 34.2 }, radius: 1000 });
+      assert.equal(result.isSample, false);
+      assert.equal(result.density.food, 50);
+      assert.equal(result.density.market, 100);
+      assert.equal(result.density.hospital, 50);
+      assert.equal(result.density.park, 0);
+      assert.equal(result.counts.food, 60);
+    })));
+
+test('适配层示例模式：三个接口都不调用 fetch（零网络请求）',
+  withConfig(undefined,
+    withSessionStorage(undefined,
+      withFetch(function () {
+        throw new Error('示例模式不应调用 fetch');
+      }, async function () {
+        const destination = await Adapter.geocode('任意地址');
+        const transit = await Adapter.transitRoute({
+          areaId: 'xiaozhai',
+          origin: { lng: 1, lat: 1 },
+          destination: { lng: 2, lat: 2 }
+        });
+        const poi = await Adapter.poiAround({ areaId: 'xiaozhai', location: { lng: 1, lat: 1 } });
+        assert.equal(destination.isSample, true);
+        assert.equal(transit.isSample, true);
+        assert.equal(poi.isSample, true);
+      }))));
+
+test('适配层坐标解析：字符串坐标需通过数值校验，非法串抛错且不发起请求',
+  withConfig({ amapKey: 'test-key', city: '西安' },
+    withFetch(function () {
+      throw new Error('非法坐标不应发起 fetch');
+    }, async function () {
+      await assert.rejects(
+        Adapter.transitRoute({
+          origin: 'abc,def',
+          destination: { lng: 108.83, lat: 34.165 },
+          city: '西安',
+          cityd: '西安'
+        }),
+        /坐标格式/
+      );
+      await assert.rejects(
+        Adapter.transitRoute({
+          origin: '108.9',
+          destination: { lng: 108.83, lat: 34.165 },
+          city: '西安',
+          cityd: '西安'
+        }),
+        /坐标格式/
+      );
+    })));
+
+test('适配层 Key 来源：sessionStorage 优先、config.js 兜底',
+  withConfig({ amapKey: 'config-key', city: '西安' },
+    withSessionStorage(createStorage(), async function () {
+      globalThis.sessionStorage.setItem('gaode-commute-radar:amap-key', 'session-key');
+      assert.equal(Adapter.getKeySource(), 'session');
+      assert.equal(Adapter.getConfig().amapKey, 'session-key', '会话 Key 应优先于 config Key');
+      assert.equal(Adapter.getMode().mode, 'amap');
+
+      globalThis.sessionStorage.removeItem('gaode-commute-radar:amap-key');
+      assert.equal(Adapter.getKeySource(), 'config');
+      assert.equal(Adapter.getConfig().amapKey, 'config-key', '无会话 Key 时应回退到 config Key');
+    })));
+
+test('适配层会话 Key：setSessionKey / hasSessionKey / clearSessionKey',
+  withConfig(undefined,
+    withSessionStorage(createStorage(), async function () {
+      assert.equal(Adapter.hasSessionKey(), false);
+      assert.equal(Adapter.setSessionKey('   '), false, '空白 Key 不应写入');
+      assert.equal(Adapter.setSessionKey('session-secret'), true);
+      assert.equal(Adapter.hasSessionKey(), true);
+      assert.equal(Adapter.getKeySource(), 'session');
+      Adapter.clearSessionKey();
+      assert.equal(Adapter.hasSessionKey(), false);
+      assert.equal(Adapter.getKeySource(), 'none');
+    })));
 
 /* ------------------------- 运行器 ------------------------- */
 
